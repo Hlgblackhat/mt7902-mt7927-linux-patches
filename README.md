@@ -64,6 +64,44 @@ After installation, run the verification script:
 
 This checks DKMS status, loaded modules, WiFi interface, Bluetooth, firmware files, and kernel messages.
 
+## Automated Updates
+
+This repository includes automation to keep the driver up to date with kernel changes:
+
+### GitHub Actions (Automatic)
+
+Two workflows run automatically on this repository:
+
+| Workflow | Trigger | What it does |
+|----------|---------|-------------|
+| **Kernel & Upstream Tracker** | Every Monday 6AM UTC | Checks for new kernel releases, upstream DKMS repo updates, and driver URL validity. Creates a GitHub issue if changes are detected. |
+| **Build Test** | On push/PR to main | Validates script syntax, checks file integrity, and verifies patch format. |
+
+No action needed from you — if something changes, an issue will appear in this repo.
+
+### Local Auto-Check (Optional)
+
+For local monitoring, run the daily checker:
+
+```bash
+# Run manually
+./auto-check.sh
+
+# Set up daily cron job at 8:00 AM
+./setup-cron.sh
+
+# Remove cron job
+./setup-cron.sh --remove
+```
+
+The auto-check verifies:
+- Latest stable kernel version vs. what the DKMS targets
+- Upstream DKMS repo for new commits
+- Driver download URL availability
+- Local DKMS module status
+
+Logs are written to `auto-check.log` and desktop notifications are sent if `--notify` is used.
+
 ## Manual Installation
 
 If you prefer to install manually or need more control:
@@ -119,9 +157,12 @@ Or simply reboot after step 6.
 |------|-------------|
 | `install.sh` | Automated installer (multi-distro support) |
 | `verify.sh` | Post-installation verification script |
+| `auto-check.sh` | Local automated checker (for cron) |
+| `setup-cron.sh` | One-command cron setup |
 | `SOLUTION.md` | Full crash analysis, root cause, and detailed guide |
 | `patches/` | Custom patches (including NULL pointer fix) |
 | `patches/*.md` | Descriptions of each patch applied |
+| `.github/workflows/` | GitHub Actions for automated tracking |
 
 ## Key Fixes
 

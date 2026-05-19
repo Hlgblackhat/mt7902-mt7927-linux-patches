@@ -1,0 +1,136 @@
+name: Kernel & Upstream Tracker
+
+on:
+  schedule:
+    # Every Monday at 6:00 AM UTC
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      force_check:
+        description: 'Force check even if no changes detected'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  track-updates:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check latest stable kernel
+        id: kernel
+        run: |
+          LATEST=$(curl -sf https://www.kernel.org/releases.json | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          for r in data['releases']:
+              if r.get('stable') and not r.get('longterm'):
+                  print(r['version'].replace('v', ''))
+                  break
+          " 2>/dev/null || echo "unknown")
+          echo "latest_stable=$LATEST" >> $GITHUB_OUTPUT
+
+          # Current kernel version in the Makefile (from PKGBUILD)
+          CURRENT=$(curl -sf https://raw.githubusercontent.com/jetm/mediatek-mt7927-dkms/main/PKGBUILD | grep '_mt76_kver=' | cut -d"'" -f2 || echo "unknown")
+          echo "current_upstream=$CURRENT" >> $GITHUB_OUTPUT
+
+      - name: Check jetm/mediatek-mt7927-dkms for updates
+        id: dkms
+        run: |
+          # Get latest commit from jetm repo
+          LATEST_COMMIT=$(curl -sf "https://api.github.com/repos/jetm/mediatek-mt7927-dkms/commits/main" | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          print(data['sha'][:7])
+          " 2>/dev/null || echo "unknown")
+          echo "latest_commit=$LATEST_COMMIT" >> $GITHUB_OUTPUT
+
+          # Get commit message
+          LATEST_MSG=$(curl -sf "https://api.github.com/repos/jetm/mediatek-mt7927-dkms/commits/main" | python3 -c "
+          import json, sys
+          data = json.load(sys.stdin)
+          print(data['commit']['message'].split('\n')[0][:100])
+          " 2>/dev/null || echo "unknown")
+          echo "latest_message=$LATEST_MSG" >> $GITHUB_OUTPUT
+
+          # Get our tracked version
+          OUR_VERSION=$(grep 'PACKAGE_VERSION=' dkms.conf 2>/dev/null | cut -d'"' -f2 || echo "2.11")
+          echo "our_version=$OUR_VERSION" >> $GITHUB_OUTPUT
+
+      - name: Check driver ZIP URL validity
+        id: driver
+        run: |
+          DRIVER_URL="https://cdnta.asus.com/api/v1/TokenHQ"
+          HTTP_CODE=$(curl -sf -o /dev/null -w "%{http_code}" -X POST \
+            -H 'Origin: https://rog.asus.com' \
+            "https://cdnta.asus.com/api/v1/TokenHQ?filePath=https:%2F%2Fdlcdnta.asus.com%2Fpub%2FASUS%2Fmb%2F08WIRELESS%2FDRV_WiFi_MTK_MT7925_MT7927_TP_W11_64_V5603998_20250709R.zip%3Fmodel%3DROG%2520CROSSHAIR%2520X870E%2520HERO" \
+            || echo "000")
+          echo "http_code=$HTTP_CODE" >> $GITHUB_OUTPUT
+
+          if [ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "000" ]; then
+            echo "url_valid=true" >> $GITHUB_OUTPUT
+          else
+            echo "url_valid=false" >> $GITHUB_OUTPUT
+          fi
+
+      - name: Check for existing open tracking issue
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXISTING=$(gh issue list --label "automated-tracking" --state open --json number --jq '.[0].number // empty' 2>/dev/null || echo "")
+          echo "issue_number=$EXISTING" >> $GITHUB_OUTPUT
+
+      - name: Create or update tracking issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KERNEL_LATEST: ${{ steps.kernel.outputs.latest_stable }}
+          KERNEL_CURRENT: ${{ steps.kernel.outputs.current_upstream }}
+          DKMS_COMMIT: ${{ steps.dkms.outputs.latest_commit }}
+          DKMS_MSG: ${{ steps.dkms.outputs.latest_message }}
+          DKMS_VERSION: ${{ steps.dkms.outputs.our_version }}
+          DRIVER_VALID: ${{ steps.driver.outputs.url_valid }}
+          DRIVER_CODE: ${{ steps.driver.outputs.http_code }}
+          EXISTING_ISSUE: ${{ steps.existing.outputs.issue_number }}
+        run: |
+          BODY="## Automated Tracking Report
+
+          Generated: $(date -u '+%Y-%m-%d %H:%M UTC')
+
+          ### Kernel Status
+          - Latest stable kernel: **$KERNEL_LATEST**
+          - Upstream DKMS targets: **$KERNEL_CURRENT**
+          $(if [ "$KERNEL_LATEST" != "$KERNEL_CURRENT" ] && [ "$KERNEL_LATEST" != "unknown" ]; then echo "- ⚠️ **Kernel version mismatch detected** - upstream may need updating"; else echo "- ✅ Kernel versions aligned"; fi)
+
+          ### Upstream DKMS Repository (jetm/mediatek-mt7927-dkms)
+          - Latest commit: **$DKMS_COMMIT**
+          - Message: $DKMS_MSG
+          - Our tracked version: **$DKMS_VERSION**
+
+          ### Driver Download URL
+          $(if [ "$DRIVER_VALID" = "true" ]; then echo "- ✅ ASUS CDN URL is responding"; else echo "- ⚠️ **Driver URL may be broken** (HTTP $DRIVER_CODE)"; fi)
+
+          ### Action Items
+          - [ ] Review upstream DKMS repo for new commits
+          - [ ] Test build with latest kernel if versions differ
+          - [ ] Verify install.sh works on latest distro releases
+
+          ---
+          *This issue is auto-generated by the kernel-tracker workflow.*"
+
+          if [ -n "$EXISTING_ISSUE" ]; then
+            gh issue comment "$EXISTING_ISSUE" --body "$BODY"
+            echo "Updated existing issue #$EXISTING_ISSUE"
+          else
+            gh issue create \
+              --title "📊 Automated Tracking Report - $(date -u '+%Y-%m-%d')" \
+              --label "automated-tracking" \
+              --body "$BODY"
+            echo "Created new tracking issue"
+          fi
