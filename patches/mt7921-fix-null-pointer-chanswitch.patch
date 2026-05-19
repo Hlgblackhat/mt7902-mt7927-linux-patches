@@ -1,0 +1,32 @@
+From: haider <haider@localhost>
+Date: Mon, 18 May 2026 14:30:00 +0000
+Subject: [PATCH] mt7921: fix NULL pointer dereference in channel_switch_rx_beacon
+
+The mt7921_channel_switch_rx_beacon() function dereferences dev->new_ctx
+without a NULL check. When the AP sends a Channel Switch Announcement (CSA)
+via beacon frames and the driver has not yet established a channel context,
+new_ctx is NULL, causing a kernel panic.
+
+BUG: kernel NULL pointer dereference, address: 0000000000000000 [mac80211]
+RIP: 0010:mt7921_channel_switch_rx_beacon+0x18/0xa0 [mt7921_common]
+
+Fix by adding a NULL guard before dereferencing dev->new_ctx.
+
+Signed-off-by: haider <haider@localhost>
+---
+ mt7921/main.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/mt7921/main.c b/mt7921/main.c
+--- a/mt7921/main.c
++++ b/mt7921/main.c
+@@ -1497,7 +1497,8 @@ static void mt7921_channel_switch_rx_beacon(struct ieee80211_hw *hw,
+ 	struct mt792x_vif *mvif = (struct mt792x_vif *)vif->drv_priv;
+ 	u16 beacon_interval = vif->bss_conf.beacon_int;
+ 
+-	if (cfg80211_chandef_identical(&chsw->chandef,
++	if (dev->new_ctx &&
++	    cfg80211_chandef_identical(&chsw->chandef,
+ 				       &dev->new_ctx->def) &&
+ 				       chsw->count) {
+ 		mod_timer(&mvif->csa_timer,
